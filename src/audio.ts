@@ -4,12 +4,14 @@
 // MediaRecorder, so there are no codec differences between phones, no
 // encoding delay, and playback can start the instant recording stops.
 
-import { concatFloat32 } from './lib';
+import { AudioStartError, concatFloat32, withTimeout } from './lib';
 import { RECORDER_PROCESSOR, type RecorderCommand, type RecorderEvent } from './recorder-protocol';
 import workletUrl from './recorder-worklet.ts?worker&url';
 
 /** How long to wait for the audio thread's last samples before giving up on them. */
 const STOP_TIMEOUT_MS = 1000;
+/** How long to wait for audio to start before telling the person it couldn't. */
+const RESUME_TIMEOUT_MS = 3000;
 
 export const ECHO = { delaySec: 0.28, feedback: 0.45, wet: 0.6 } as const;
 
@@ -42,8 +44,10 @@ export class AudioEngine {
     this.ctx ??= new AudioContext({ latencyHint: 'interactive' });
     const ctx = this.ctx;
     if (ctx.state !== 'running') {
-      // If it stays suspended, recordings come back empty and the caller says so.
-      await ctx.resume().catch(() => undefined);
+      // resume() can hang rather than fail (no sound device, a call in progress).
+      await withTimeout(ctx.resume(), RESUME_TIMEOUT_MS).catch(() => undefined);
+      // Read through a function: TypeScript can't see the state change across the await.
+      if (!isRunning(ctx)) throw new AudioStartError();
     }
     this.workletLoaded ??= ctx.audioWorklet.addModule(workletUrl);
     try {
@@ -208,4 +212,8 @@ export class AudioEngine {
     this.onStopped = null;
     cb?.();
   }
+}
+
+function isRunning(ctx: BaseAudioContext): boolean {
+  return ctx.state === 'running';
 }

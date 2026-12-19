@@ -68,6 +68,33 @@ export function releaseAction(press: { heldMs: number; wasPlaying: boolean; hasC
   return press.hasClip ? 'replay' : 'hint';
 }
 
+/** Audio output couldn't start, for example during a phone call. */
+export class AudioStartError extends Error {
+  override readonly name = 'AudioStartError';
+  constructor() {
+    super('The audio context did not start');
+  }
+}
+
+/** Resolves like `promise`, or rejects if it takes longer than `ms`. */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out after ${String(ms)} ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
 /** A message for the person when the microphone can't be opened. */
 export function micErrorMessage(err: unknown, isSecureContext: boolean): string {
   if (!isSecureContext) {
@@ -84,6 +111,8 @@ export function micErrorMessage(err: unknown, isSecureContext: boolean): string 
     case 'NotReadableError':
     case 'AbortError':
       return 'The microphone is busy in another app. Close it, then tap again.';
+    case 'AudioStartError':
+      return "Sound couldn't start. If you're on a call, end it, then tap again.";
     default:
       return "Couldn't start the microphone. Tap to try again.";
   }

@@ -110,6 +110,17 @@ test.describe('microphone errors', () => {
   });
 });
 
+test('explains when sound cannot start, instead of hanging', { tag: EXPECTS_CONSOLE_ERRORS }, async ({ page }) => {
+  await page.addInitScript(() => {
+    AudioContext.prototype.resume = () => new Promise<void>(() => undefined);
+    Object.defineProperty(AudioContext.prototype, 'state', { get: () => 'suspended' });
+  });
+  await page.goto('./');
+  await page.locator('#btn').click();
+  await expect(page.locator('#status')).toContainText("Sound couldn't start", { timeout: 6000 });
+  await expect(page.locator('body')).toHaveClass('idle');
+});
+
 test.describe('saved recordings', () => {
   test('a saved recording is still there after reopening the app, and plays', async ({ echo, page }) => {
     await expect(echo.list).toContainText('No saved recordings yet');

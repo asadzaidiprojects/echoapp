@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  AudioStartError,
   MIN_HOLD_MS,
   concatFloat32,
   floatToInt16,
@@ -8,6 +9,7 @@ import {
   micErrorMessage,
   recordingName,
   releaseAction,
+  withTimeout,
 } from '../../src/lib';
 
 describe('formatDuration', () => {
@@ -107,12 +109,39 @@ describe('micErrorMessage', () => {
     ['OverconstrainedError', /No microphone/],
     ['NotReadableError', /busy/],
     ['AbortError', /busy/],
+    ['AudioStartError', /Sound couldn't start/],
   ])('explains %s', (name, expected) => {
     expect(micErrorMessage(error(name), true)).toMatch(expected);
+  });
+
+  it('explains audio that will not start', () => {
+    expect(micErrorMessage(new AudioStartError(), true)).toMatch(/Sound couldn't start/);
   });
 
   it('has a fallback for anything else', () => {
     expect(micErrorMessage(new Error('boom'), true)).toMatch(/try again/);
     expect(micErrorMessage('not an error', true)).toMatch(/try again/);
+  });
+});
+
+describe('withTimeout', () => {
+  it('passes through a value that arrives in time', async () => {
+    await expect(withTimeout(Promise.resolve(7), 100)).resolves.toBe(7);
+  });
+
+  it('passes through a rejection', async () => {
+    await expect(withTimeout(Promise.reject(new Error('nope')), 100)).rejects.toThrow('nope');
+  });
+
+  it('rejects when the promise takes too long', async () => {
+    vi.useFakeTimers();
+    try {
+      const never = new Promise<never>(() => undefined);
+      const result = withTimeout(never, 3000);
+      vi.advanceTimersByTime(3000);
+      await expect(result).rejects.toThrow('Timed out after 3000 ms');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
