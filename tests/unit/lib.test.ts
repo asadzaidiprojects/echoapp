@@ -3,12 +3,14 @@ import {
   AudioStartError,
   MIN_HOLD_MS,
   concatFloat32,
+  encodeWav,
   floatToInt16,
   formatDuration,
   int16ToFloat,
   micErrorMessage,
   recordingName,
   releaseAction,
+  wavFileName,
   withTimeout,
 } from '../../src/lib';
 
@@ -143,5 +145,44 @@ describe('withTimeout', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('encodeWav', () => {
+  const text = (view: DataView, offset: number, length: number) =>
+    String.fromCharCode(...new Uint8Array(view.buffer, offset, length));
+
+  it('writes a valid 16-bit mono PCM WAV header', () => {
+    const view = new DataView(encodeWav(new Int16Array([1, -1, 32767]), 48000));
+    expect(text(view, 0, 4)).toBe('RIFF');
+    expect(view.getUint32(4, true)).toBe(36 + 6);
+    expect(text(view, 8, 4)).toBe('WAVE');
+    expect(text(view, 12, 4)).toBe('fmt ');
+    expect(view.getUint32(16, true)).toBe(16);
+    expect(view.getUint16(20, true)).toBe(1); // PCM
+    expect(view.getUint16(22, true)).toBe(1); // mono
+    expect(view.getUint32(24, true)).toBe(48000);
+    expect(view.getUint32(28, true)).toBe(96000);
+    expect(view.getUint16(32, true)).toBe(2);
+    expect(view.getUint16(34, true)).toBe(16);
+    expect(text(view, 36, 4)).toBe('data');
+    expect(view.getUint32(40, true)).toBe(6);
+  });
+
+  it('stores the samples little-endian after the header', () => {
+    const buffer = encodeWav(new Int16Array([1, -1, 32767]), 8000);
+    expect(buffer.byteLength).toBe(44 + 6);
+    const view = new DataView(buffer);
+    expect([view.getInt16(44, true), view.getInt16(46, true), view.getInt16(48, true)]).toEqual([1, -1, 32767]);
+  });
+
+  it('handles an empty recording', () => {
+    expect(encodeWav(new Int16Array(0), 8000).byteLength).toBe(44);
+  });
+});
+
+describe('wavFileName', () => {
+  it('is dated and sortable', () => {
+    expect(wavFileName(new Date(2026, 0, 2, 3, 4, 5))).toBe('Echo 2026-01-02 03-04-05.wav');
   });
 });

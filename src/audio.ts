@@ -4,7 +4,7 @@
 // MediaRecorder, so there are no codec differences between phones, no
 // encoding delay, and playback can start the instant recording stops.
 
-import { AudioStartError, concatFloat32, withTimeout } from './lib';
+import { AudioStartError, MicSilentError, concatFloat32, withTimeout } from './lib';
 import { RECORDER_PROCESSOR, type RecorderCommand, type RecorderEvent } from './recorder-protocol';
 import workletUrl from './recorder-worklet.ts?worker&url';
 
@@ -12,6 +12,8 @@ import workletUrl from './recorder-worklet.ts?worker&url';
 const STOP_TIMEOUT_MS = 1000;
 /** How long to wait for audio to start before telling the person it couldn't. */
 const RESUME_TIMEOUT_MS = 3000;
+/** How long a newly opened microphone gets to start sending sound. */
+const MIC_START_TIMEOUT_MS = 3000;
 
 export const ECHO = { delaySec: 0.28, feedback: 0.45, wet: 0.6 } as const;
 
@@ -23,6 +25,7 @@ export class AudioEngine {
   private recorder: AudioWorkletNode | null = null;
   private chunks: Float32Array[] = [];
   private onStopped: (() => void) | null = null;
+  private onStarted: (() => void) | null = null;
   private player: AudioBufferSourceNode | null = null;
   private echoNodes: AudioNode[] = [];
   private micEverOpened = false;
@@ -113,10 +116,27 @@ export class AudioEngine {
     this.finishStop();
   }
 
-  startRecording(): void {
+  /**
+   * Starts recording, and resolves once sound is actually arriving: a newly
+   * opened microphone can take a moment, and nothing should look like it's
+   * recording before then. Rejects with MicSilentError if no sound comes.
+   */
+  async startRecording(): Promise<void> {
     if (!this.recorder) throw new Error('Microphone is not open');
     this.chunks = [];
+    const started = new Promise<void>((resolve) => {
+      this.onStarted = resolve;
+    });
     this.command('start');
+    try {
+      await withTimeout(started, MIC_START_TIMEOUT_MS);
+    } catch {
+      this.discardRecording();
+      this.releaseMic(); // reopen it fresh on the next press
+      throw new MicSilentError();
+    } finally {
+      this.onStarted = null;
+    }
   }
 
   /**
@@ -200,7 +220,9 @@ export class AudioEngine {
   }
 
   private onRecorderEvent(event: RecorderEvent): void {
-    if (event.type === 'samples') {
+    if (event.type === 'started') {
+      this.onStarted?.();
+    } else if (event.type === 'samples') {
       this.chunks.push(event.samples);
     } else {
       this.finishStop();

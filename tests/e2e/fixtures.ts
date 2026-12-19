@@ -34,6 +34,7 @@ export class EchoPage {
   readonly button;
   readonly status;
   readonly save;
+  readonly share;
   readonly echoToggle;
   readonly list;
   private cdp: CDPSession | null = null;
@@ -42,6 +43,7 @@ export class EchoPage {
     this.button = page.locator('#btn');
     this.status = page.locator('#status');
     this.save = page.getByRole('button', { name: /^Save/ });
+    this.share = page.locator('#share');
     this.echoToggle = page.getByRole('button', { name: /^Echo/ });
     this.list = page.locator('#list');
   }

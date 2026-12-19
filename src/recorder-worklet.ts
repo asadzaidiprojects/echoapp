@@ -8,6 +8,7 @@ const BATCH_SIZE = 4096;
 
 class RecorderProcessor extends AudioWorkletProcessor {
   private recording = false;
+  private announced = false;
   private batch: Float32Array[] = [];
   private batchLength = 0;
 
@@ -18,6 +19,7 @@ class RecorderProcessor extends AudioWorkletProcessor {
         this.batch = [];
         this.batchLength = 0;
         this.recording = true;
+        this.announced = false;
       } else {
         this.recording = false;
         this.flush();
@@ -46,6 +48,10 @@ class RecorderProcessor extends AudioWorkletProcessor {
   process(inputs: Float32Array[][]): boolean {
     const channel = inputs[0]?.[0];
     if (this.recording && channel) {
+      if (!this.announced) {
+        this.announced = true;
+        this.send({ type: 'started' });
+      }
       // The engine reuses the input buffer, so keep a copy.
       this.batch.push(channel.slice());
       this.batchLength += channel.length;

@@ -5,6 +5,12 @@ import { EXPECTS_CONSOLE_ERRORS, EchoPage, expect, test } from './fixtures';
 // browsers run it slower than real time (Firefox at about 75%), so durations
 // here are checked loosely. On a phone the clock is the speaker hardware.
 
+/** "1:05" -> 65 */
+function seconds(duration: string): number {
+  const [m = 'NaN', s = 'NaN'] = duration.split(':');
+  return Number(m) * 60 + Number(s);
+}
+
 test.describe('recording', () => {
   test('hold records, and letting go plays it straight back', async ({ echo }) => {
     await expect(echo.button).toHaveText('Hold');
@@ -110,6 +116,27 @@ test.describe('microphone errors', () => {
   });
 });
 
+test('explains a microphone that sends no sound', { tag: EXPECTS_CONSOLE_ERRORS }, async ({ page }) => {
+  await page.addInitScript(() => {
+    // As if no sound ever reaches the recorder: its start command is dropped.
+    const post = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'postMessage')?.value as (
+      this: MessagePort,
+      ...args: unknown[]
+    ) => void;
+    Object.defineProperty(MessagePort.prototype, 'postMessage', {
+      value(this: MessagePort, ...args: unknown[]) {
+        if (args[0] !== 'start') post.apply(this, args);
+      },
+    });
+  });
+  await page.goto('./');
+  const echo = new EchoPage(page);
+  await echo.press(); // keep holding: it waits for sound before it shows as recording
+  await expect(echo.status).toContainText("isn't sending any sound", { timeout: 6000 });
+  await echo.expectState('idle');
+  await echo.release();
+});
+
 test('explains when sound cannot start, instead of hanging', { tag: EXPECTS_CONSOLE_ERRORS }, async ({ page }) => {
   await page.addInitScript(() => {
     AudioContext.prototype.resume = () => new Promise<void>(() => undefined);
@@ -141,15 +168,15 @@ test.describe('saved recordings', () => {
   });
 
   test('lists the newest first', async ({ echo, page }) => {
-    await echo.record(800);
+    await echo.record(400);
     await echo.save.click();
     await echo.expectState('idle');
-    await echo.record(2600);
+    await echo.record(3500);
     await echo.save.click();
     await expect(page.getByRole('button', { name: /^Play / })).toHaveCount(2);
-    const durations = await page.locator('#list .dur').allTextContents();
-    expect(durations[0]).not.toBe('0:00'); // the longer, newer one is first
-    expect(durations[1]).toBe('0:00');
+    // The second, longer one comes first.
+    const [newer, older] = (await page.locator('#list .dur').allTextContents()).map(seconds);
+    expect(newer).toBeGreaterThan(older ?? Number.POSITIVE_INFINITY);
   });
 
   test('deleting takes two taps', async ({ echo, page }) => {
@@ -175,6 +202,97 @@ test.describe('saved recordings', () => {
     await del.click();
     await expect(del).toHaveText('Delete?');
     await expect(del).toHaveText('✕', { timeout: 5000 });
+  });
+});
+
+test.describe('sharing', () => {
+  test('shares the recording as a WAV file through the share sheet', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { shared: { name: string; type: string; header: string; size: number }[] };
+      w.shared = [];
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: async (data: ShareData) => {
+          for (const file of data.files ?? []) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            w.shared.push({
+              name: file.name,
+              type: file.type,
+              header: String.fromCharCode(...bytes.slice(0, 4), ...bytes.slice(8, 12)),
+              size: file.size,
+            });
+          }
+        },
+      });
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await expect(echo.share).toBeDisabled();
+    await echo.record(1000);
+    await echo.expectState('playing');
+    await expect(echo.share).toHaveText('Share');
+    await echo.share.click();
+    type Shared = { name: string; type: string; header: string; size: number }[];
+    const sharedFiles = () => page.evaluate(() => (window as unknown as { shared: Shared }).shared);
+    await expect.poll(sharedFiles).toHaveLength(1);
+    const shared = await sharedFiles();
+    expect(shared).toHaveLength(1);
+    expect(shared[0]?.name).toMatch(/^Echo \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\.wav$/);
+    expect(shared[0]?.type).toBe('audio/wav');
+    expect(shared[0]?.header).toBe('RIFFWAVE');
+    expect(shared[0]?.size).toBeGreaterThan(44 + 10_000); // a header plus real audio
+  });
+
+  test('shares a saved recording after tapping it', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { sharedNames: string[] };
+      w.sharedNames = [];
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: (data: ShareData) => {
+          w.sharedNames.push(...(data.files ?? []).map((f) => f.name));
+          return Promise.resolve();
+        },
+      });
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.record(800);
+    await echo.save.click();
+    await expect(echo.save).toHaveText('Saved ✓');
+    await page.reload();
+    await expect(echo.share).toBeDisabled();
+    await page.getByRole('button', { name: /^Play / }).click();
+    await echo.share.click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { sharedNames: string[] }).sharedNames))
+      .toEqual([expect.stringMatching(/\.wav$/)]);
+  });
+
+  test('closing the share sheet is not an error', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: () => Promise.reject(new DOMException('cancelled', 'AbortError')),
+      });
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.record(800);
+    await echo.share.click();
+    await expect(echo.status).not.toContainText("Couldn't share");
+  });
+
+  test('downloads the file where sharing files is not supported', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'canShare', { value: undefined });
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.record(800);
+    await expect(echo.share).toHaveText('Download');
+    const [download] = await Promise.all([page.waitForEvent('download'), echo.share.click()]);
+    expect(download.suggestedFilename()).toMatch(/^Echo .+\.wav$/);
   });
 });
 

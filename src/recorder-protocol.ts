@@ -5,5 +5,8 @@ export const RECORDER_PROCESSOR = 'echo-recorder';
 /** Page -> worklet. */
 export type RecorderCommand = 'start' | 'stop';
 
-/** Worklet -> page. */
-export type RecorderEvent = { type: 'samples'; samples: Float32Array } | { type: 'stopped' };
+/**
+ * Worklet -> page. `started` means sound is arriving from the microphone, so
+ * recording has really begun.
+ */
+export type RecorderEvent = { type: 'started' } | { type: 'samples'; samples: Float32Array } | { type: 'stopped' };

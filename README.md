@@ -7,17 +7,18 @@ Hold the button to record. Let go and it plays straight back. Tap to hear it aga
 A replacement for the Echo app on Google Play (`uk.co.projectneon.echo`), as an installable
 web app. No account, and nothing leaves the phone.
 
-| Do this                | It does                                    |
-| ---------------------- | ------------------------------------------ |
-| Hold the button        | Records                                    |
-| Let go                 | Plays it back                              |
-| Tap                    | Replays the last recording                 |
-| Tap while playing      | Stops                                      |
-| **Echo: Off / On**     | Adds an echo to playback (remembered)      |
-| **Save**               | Keeps the recording on the phone           |
-| Tap a saved recording  | Plays it; the button then replays that one |
-| **✕** then **Delete?** | Deletes a saved recording                  |
-| Space bar              | Same as the button, on a computer          |
+| Do this                | It does                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- |
+| Hold the button        | Records                                                                                                 |
+| Let go                 | Plays it back                                                                                           |
+| Tap                    | Replays the last recording                                                                              |
+| Tap while playing      | Stops                                                                                                   |
+| **Echo: Off / On**     | Adds an echo to playback (remembered)                                                                   |
+| **Save**               | Keeps the recording on the phone                                                                        |
+| **Share**              | Sends it as a `.wav` file (WhatsApp, Messages, email…); downloads it on browsers that can't share files |
+| Tap a saved recording  | Plays it; the button then replays that one                                                              |
+| **✕** then **Delete?** | Deletes a saved recording                                                                               |
+| Space bar              | Same as the button, on a computer                                                                       |
 
 ## Install on a phone
 
@@ -33,6 +34,11 @@ Home Screen**). It works offline after the first visit.
   press if another app took it.
 - **Echo cancellation is off**, which stops Android routing playback to the quiet earpiece.
 - **The echo effect** is a feedback delay (280 ms, 45% feedback) on playback.
+- **Sharing** encodes the recording as a 16-bit WAV and opens the phone's share sheet (Web
+  Share API). Where files can't be shared, it downloads the file instead.
+- **Recording only shows once sound arrives** from the microphone, so a slow-starting mic
+  can't cost the start of a recording. If none arrives within 3 s, or audio can't start
+  (for example during a call), the app says so instead of hanging.
 - **Saved recordings** are stored in IndexedDB as 16-bit PCM, and the app asks the browser
   to keep its storage persistent.
 - **Offline support and updates** come from a Workbox service worker generated at build time.

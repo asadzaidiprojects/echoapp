@@ -128,9 +128,9 @@ button:focus-visible {
 }
 
 .controls button {
-  min-width: 7.5rem;
+  min-width: 6rem;
   min-height: 3rem;
-  padding: 0 1.25rem;
+  padding: 0 1rem;
   border-radius: 1.5rem;
   border: 1px solid #343a44;
   background: var(--surface);

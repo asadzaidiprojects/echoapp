@@ -43,6 +43,42 @@ export function int16ToFloat(pcm: Int16Array): Float32Array<ArrayBuffer> {
   return out;
 }
 
+/**
+ * A WAV file (RIFF, 16-bit PCM, mono): the most widely playable audio file,
+ * and needs no encoder.
+ */
+export function encodeWav(pcm: Int16Array, sampleRate: number): ArrayBuffer {
+  const dataBytes = pcm.length * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true); // fmt chunk size
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // bytes per second
+  view.setUint16(32, 2, true); // bytes per sample frame
+  view.setUint16(34, 16, true); // bits per sample
+  ascii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  new Int16Array(buffer, 44).set(pcm);
+  return buffer;
+}
+
+/** The file name a shared recording gets, e.g. "Echo 2026-12-19 21-50-07.wav". */
+export function wavFileName(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const time = `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+  return `Echo ${day} ${time}.wav`;
+}
+
 /** The name a saved recording gets, e.g. "19 Dec, 21:50". */
 export function recordingName(date: Date, locale?: string): string {
   return date.toLocaleString(locale, {
@@ -73,6 +109,14 @@ export class AudioStartError extends Error {
   override readonly name = 'AudioStartError';
   constructor() {
     super('The audio context did not start');
+  }
+}
+
+/** The microphone opened but no sound ever arrived from it. */
+export class MicSilentError extends Error {
+  override readonly name = 'MicSilentError';
+  constructor() {
+    super('No sound arrived from the microphone');
   }
 }
 
@@ -111,6 +155,8 @@ export function micErrorMessage(err: unknown, isSecureContext: boolean): string 
     case 'NotReadableError':
     case 'AbortError':
       return 'The microphone is busy in another app. Close it, then tap again.';
+    case 'MicSilentError':
+      return "The microphone isn't sending any sound. Tap to try again.";
     case 'AudioStartError':
       return "Sound couldn't start. If you're on a call, end it, then tap again.";
     default:

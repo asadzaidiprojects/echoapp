@@ -3,7 +3,17 @@
 import './style.css';
 import { registerSW } from 'virtual:pwa-register';
 import { AudioEngine } from './audio';
-import { floatToInt16, formatDuration, int16ToFloat, micErrorMessage, recordingName, releaseAction } from './lib';
+import {
+  encodeWav,
+  floatToInt16,
+  formatDuration,
+  int16ToFloat,
+  micErrorMessage,
+  recordingName,
+  releaseAction,
+  type ReleaseAction,
+  wavFileName,
+} from './lib';
 import { RecordingStore, type Recording } from './storage';
 
 const MAX_RECORD_SEC = 300; // stops on its own after 5 minutes
@@ -31,6 +41,7 @@ const ui = {
   value: byId('status-value', HTMLElement),
   hint: byId('status-hint', HTMLSpanElement),
   save: byId('save', HTMLButtonElement),
+  share: byId('share', HTMLButtonElement),
   echo: byId('echo', HTMLButtonElement),
   list: byId('list', HTMLUListElement),
   announce: byId('announce', HTMLDivElement),
@@ -56,6 +67,7 @@ let maxTimer: ReturnType<typeof setTimeout> | undefined;
 
 let lastClip: AudioBuffer | null = null; // the last recording, or the saved one being played
 let lastClipId: number | null = null; // its id in saved recordings, or null if unsaved
+let lastClipDate = new Date(); // when it was recorded, for its file name
 let echoOn = readSetting(ECHO_SETTING) === 'on';
 let storageOk = true;
 
@@ -90,6 +102,8 @@ function updateControls(): void {
   const saved = lastClip !== null && lastClipId !== null;
   ui.save.disabled = !storageOk || busy || !lastClip || saved;
   ui.save.textContent = saved ? 'Saved ✓' : 'Save';
+  ui.share.disabled = busy || !lastClip;
+  ui.share.textContent = canShareFiles ? 'Share' : 'Download';
   ui.echo.textContent = echoOn ? 'Echo: On' : 'Echo: Off';
   ui.echo.setAttribute('aria-pressed', String(echoOn));
 }
@@ -120,8 +134,7 @@ function play(buf: AudioBuffer): void {
 
 // ---------- recording ----------
 
-function startRecording(): void {
-  audio.startRecording();
+function showRecording(): void {
   recordStartedAt = performance.now();
   setState('recording');
   setStatus('Recording', '0:00');
@@ -149,28 +162,32 @@ async function finishRecording(): Promise<void> {
   const samples = await audio.stopRecording();
   if (press !== thisPress) return; // the app went to the background meanwhile
 
-  switch (action) {
-    case 'stop':
-      showIdle();
-      return;
-    case 'replay':
-      if (lastClip) play(lastClip);
-      return;
-    case 'hint':
-      setState('idle');
-      setStatus('Keep holding the button while you speak.', '', 'Let go to hear it back.');
-      return;
-    case 'keep':
-      if (samples.length === 0) {
-        audio.releaseMic(); // reopen it fresh on the next press
-        setState('idle');
-        setStatus('Nothing was recorded.', '', "Check the microphone isn't in use by another app, then try again.");
-        return;
-      }
-      lastClip = audio.createBuffer(samples);
-      lastClipId = null;
-      play(lastClip);
-      void renderList();
+  if (action !== 'keep') {
+    onTap(action);
+    return;
+  }
+  if (samples.length === 0) {
+    audio.releaseMic(); // reopen it fresh on the next press
+    setState('idle');
+    setStatus('Nothing was recorded.', '', "Check the microphone isn't in use by another app, then try again.");
+    return;
+  }
+  lastClip = audio.createBuffer(samples);
+  lastClipId = null;
+  lastClipDate = new Date();
+  play(lastClip);
+  void renderList();
+}
+
+/** A press too short to be a recording. */
+function onTap(action: Exclude<ReleaseAction, 'keep'>): void {
+  if (action === 'replay' && lastClip) {
+    play(lastClip);
+  } else if (action === 'hint') {
+    setState('idle');
+    setStatus('Keep holding the button while you speak.', '', 'Let go to hear it back.');
+  } else {
+    showIdle();
   }
 }
 
@@ -189,7 +206,10 @@ async function onPress(pointerId?: number): Promise<void> {
     const firstTime = !audio.hasOpenedMic;
     await audio.openMic();
     if (press !== thisPress) return;
+    if (!thisPress.released) await audio.startRecording(); // resolves once sound arrives
+    if (press !== thisPress) return;
     if (thisPress.released) {
+      audio.discardRecording();
       // Let go while the mic was opening, for example at the permission prompt.
       if (firstTime) {
         setState('idle');
@@ -197,11 +217,10 @@ async function onPress(pointerId?: number): Promise<void> {
         return;
       }
       const action = releaseAction({ heldMs: 0, wasPlaying: thisPress.wasPlaying, hasClip: lastClip !== null });
-      if (action === 'replay' && lastClip) play(lastClip);
-      else showIdle();
+      if (action !== 'keep') onTap(action);
       return;
     }
-    startRecording();
+    showRecording();
   } catch (err) {
     if (press !== thisPress) return;
     console.error(err);
@@ -271,12 +290,12 @@ async function saveLast(): Promise<void> {
   const clip = lastClip;
   if (!clip || lastClipId !== null) return;
   ui.save.disabled = true;
-  const now = new Date();
+  const recordedAt = lastClipDate;
   try {
     const store = await storePromise;
     const id = await store.add({
-      name: recordingName(now),
-      createdAt: now.getTime(),
+      name: recordingName(recordedAt),
+      createdAt: recordedAt.getTime(),
       duration: clip.duration,
       sampleRate: clip.sampleRate,
       pcm: floatToInt16(clip.getChannelData(0)).buffer,
@@ -303,6 +322,7 @@ async function playSaved(id: number): Promise<void> {
     }
     lastClip = audio.createBuffer(int16ToFloat(new Int16Array(recording.pcm)), recording.sampleRate);
     lastClipId = id;
+    lastClipDate = new Date(recording.createdAt);
     play(lastClip);
     await renderList();
   } catch (err) {
@@ -406,6 +426,55 @@ async function renderList(): Promise<void> {
 }
 
 ui.save.addEventListener('click', () => void saveLast());
+
+// ---------- sharing ----------
+//
+// Sends the recording as a WAV file through the phone's share sheet (WhatsApp,
+// Messages, email…). Where files can't be shared, downloads it instead.
+
+const canShareFiles = (() => {
+  try {
+    return navigator.canShare({ files: [new File([], 'test.wav', { type: 'audio/wav' })] });
+  } catch {
+    return false; // canShare is missing or refuses files
+  }
+})();
+
+function currentFile(): File | null {
+  if (!lastClip) return null;
+  const wav = encodeWav(floatToInt16(lastClip.getChannelData(0)), lastClip.sampleRate);
+  return new File([wav], wavFileName(lastClipDate), { type: 'audio/wav' });
+}
+
+async function shareLast(): Promise<void> {
+  // Build the file before any await: sharing must start within the tap.
+  const file = currentFile();
+  if (!file) return;
+  if (!canShareFiles) {
+    download(file);
+    return;
+  }
+  try {
+    await navigator.share({ files: [file], title: 'Echo recording' });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return; // closed the share sheet
+    console.error(err);
+    setStatus("Couldn't share.", '', 'Try again, or save it and share later.');
+  }
+}
+
+function download(file: File): void {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name;
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 10_000);
+}
+
+ui.share.addEventListener('click', () => void shareLast());
 
 // ---------- start ----------
 
