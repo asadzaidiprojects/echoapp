@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MIN_HOLD_MS,
+  concatFloat32,
+  floatToInt16,
+  formatDuration,
+  int16ToFloat,
+  micErrorMessage,
+  recordingName,
+  releaseAction,
+} from '../../src/lib';
+
+describe('formatDuration', () => {
+  it.each([
+    [0, '0:00'],
+    [0.9, '0:00'],
+    [5, '0:05'],
+    [59.99, '0:59'],
+    [60, '1:00'],
+    [75.4, '1:15'],
+    [600, '10:00'],
+  ])('%s seconds is %s', (seconds, expected) => {
+    expect(formatDuration(seconds)).toBe(expected);
+  });
+
+  it('treats negative and non-finite input as zero', () => {
+    expect(formatDuration(-3)).toBe('0:00');
+    expect(formatDuration(Number.NaN)).toBe('0:00');
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('0:00');
+  });
+});
+
+describe('concatFloat32', () => {
+  it('joins chunks in order', () => {
+    const out = concatFloat32([new Float32Array([1, 2]), new Float32Array([]), new Float32Array([3])]);
+    expect(Array.from(out)).toEqual([1, 2, 3]);
+  });
+
+  it('returns an empty array for no chunks', () => {
+    expect(concatFloat32([])).toHaveLength(0);
+  });
+});
+
+describe('16-bit conversion', () => {
+  it('maps the full range to the 16-bit limits', () => {
+    expect(Array.from(floatToInt16(new Float32Array([-1, 0, 1])))).toEqual([-32768, 0, 32767]);
+  });
+
+  it('clips samples outside -1..1', () => {
+    expect(Array.from(floatToInt16(new Float32Array([-2, 2])))).toEqual([-32768, 32767]);
+  });
+
+  it('treats NaN as silence', () => {
+    expect(Array.from(floatToInt16(new Float32Array([Number.NaN])))).toEqual([0]);
+  });
+
+  it('round-trips within one 16-bit step', () => {
+    const input = new Float32Array(1000).map((_, i) => Math.sin(i / 10) * 0.9);
+    const output = int16ToFloat(floatToInt16(input));
+    expect(output).toHaveLength(input.length);
+    input.forEach((v, i) => {
+      expect(Math.abs((output[i] ?? Number.NaN) - v)).toBeLessThanOrEqual(1 / 0x7fff);
+    });
+  });
+
+  it('maps the 16-bit limits back to -1 and 1', () => {
+    expect(Array.from(int16ToFloat(new Int16Array([-32768, 0, 32767])))).toEqual([-1, 0, 1]);
+  });
+});
+
+describe('recordingName', () => {
+  it('shows day, month and time', () => {
+    expect(recordingName(new Date(2026, 11, 19, 21, 5), 'en-GB')).toBe('19 Dec, 21:05');
+  });
+});
+
+describe('releaseAction', () => {
+  it('keeps a recording held for at least the minimum', () => {
+    expect(releaseAction({ heldMs: MIN_HOLD_MS, wasPlaying: false, hasClip: false })).toBe('keep');
+    expect(releaseAction({ heldMs: 5000, wasPlaying: true, hasClip: true })).toBe('keep');
+  });
+
+  it('stops playback on a tap while playing', () => {
+    expect(releaseAction({ heldMs: 50, wasPlaying: true, hasClip: true })).toBe('stop');
+  });
+
+  it('replays on a tap when there is a recording', () => {
+    expect(releaseAction({ heldMs: MIN_HOLD_MS - 1, wasPlaying: false, hasClip: true })).toBe('replay');
+  });
+
+  it('explains how to record on a tap with nothing recorded', () => {
+    expect(releaseAction({ heldMs: 0, wasPlaying: false, hasClip: false })).toBe('hint');
+  });
+});
+
+describe('micErrorMessage', () => {
+  const error = (name: string) => new DOMException('test', name);
+
+  it('asks for https first when the page is not secure', () => {
+    expect(micErrorMessage(error('NotAllowedError'), false)).toMatch(/https/);
+  });
+
+  it.each([
+    ['NotAllowedError', /Allow it/],
+    ['SecurityError', /Allow it/],
+    ['NotFoundError', /No microphone/],
+    ['OverconstrainedError', /No microphone/],
+    ['NotReadableError', /busy/],
+    ['AbortError', /busy/],
+  ])('explains %s', (name, expected) => {
+    expect(micErrorMessage(error(name), true)).toMatch(expected);
+  });
+
+  it('has a fallback for anything else', () => {
+    expect(micErrorMessage(new Error('boom'), true)).toMatch(/try again/);
+    expect(micErrorMessage('not an error', true)).toMatch(/try again/);
+  });
+});

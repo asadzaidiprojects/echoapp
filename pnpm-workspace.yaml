@@ -1,0 +1,7 @@
+minimumReleaseAgeExclude:
+  - glob@15.0.9
+  - minimatch@11.0.19
+# workbox-build (used by vite-plugin-pwa at build time only) pins an old glob
+# with published advisories. Force the patched release.
+overrides:
+  glob: ^15.0.9

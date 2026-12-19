@@ -1,0 +1,414 @@
+// Echo: hold to record, let go to hear it back, tap to hear it again.
+
+import './style.css';
+import { registerSW } from 'virtual:pwa-register';
+import { AudioEngine } from './audio';
+import { floatToInt16, formatDuration, int16ToFloat, micErrorMessage, recordingName, releaseAction } from './lib';
+import { RecordingStore, type Recording } from './storage';
+
+const MAX_RECORD_SEC = 300; // stops on its own after 5 minutes
+const DELETE_CONFIRM_MS = 3000;
+const ECHO_SETTING = 'echo';
+
+type State = 'idle' | 'waiting' | 'recording' | 'playing';
+
+const STATE_TEXT: Record<State, string> = {
+  idle: 'Hold',
+  waiting: '…',
+  recording: 'Recording',
+  playing: 'Playing',
+};
+
+function byId<T extends HTMLElement>(id: string, type: new () => T): T {
+  const el = document.getElementById(id);
+  if (!(el instanceof type)) throw new Error(`Missing #${id}`);
+  return el;
+}
+
+const ui = {
+  button: byId('btn', HTMLButtonElement),
+  label: byId('status-label', HTMLSpanElement),
+  value: byId('status-value', HTMLElement),
+  hint: byId('status-hint', HTMLSpanElement),
+  save: byId('save', HTMLButtonElement),
+  echo: byId('echo', HTMLButtonElement),
+  list: byId('list', HTMLUListElement),
+  announce: byId('announce', HTMLDivElement),
+};
+
+const audio = new AudioEngine();
+const storePromise = RecordingStore.open();
+
+/** One press of the button, from finger (or space bar) down to up. */
+interface Press {
+  released: boolean;
+  /** The press interrupted playback. */
+  wasPlaying: boolean;
+}
+
+let state: State = 'idle';
+// The press in progress. Replaced on every press and cleared when the app goes
+// to the background, so async work can tell when it has gone stale.
+let press: Press | null = null;
+let recordStartedAt = 0;
+let tickTimer: ReturnType<typeof setInterval> | undefined;
+let maxTimer: ReturnType<typeof setTimeout> | undefined;
+
+let lastClip: AudioBuffer | null = null; // the last recording, or the saved one being played
+let lastClipId: number | null = null; // its id in saved recordings, or null if unsaved
+let echoOn = readSetting(ECHO_SETTING) === 'on';
+let storageOk = true;
+
+// ---------- display ----------
+
+function setStatus(label: string, value = '', hint = ''): void {
+  ui.label.textContent = label;
+  ui.value.textContent = value;
+  ui.hint.textContent = hint;
+}
+
+function setState(next: State): void {
+  const changed = next !== state;
+  state = next;
+  document.body.className = next;
+  ui.button.textContent = STATE_TEXT[next];
+  updateControls();
+  if (changed && next !== 'waiting') ui.announce.textContent = STATE_TEXT[next];
+}
+
+function showIdle(): void {
+  setState('idle');
+  if (lastClip) {
+    setStatus('Last recording', formatDuration(lastClip.duration), 'Tap to replay, or hold to record again.');
+  } else {
+    setStatus('Hold the button and speak.', '', 'Let go to hear it back.');
+  }
+}
+
+function updateControls(): void {
+  const busy = state === 'recording' || state === 'waiting';
+  const saved = lastClip !== null && lastClipId !== null;
+  ui.save.disabled = !storageOk || busy || !lastClip || saved;
+  ui.save.textContent = saved ? 'Saved ✓' : 'Save';
+  ui.echo.textContent = echoOn ? 'Echo: On' : 'Echo: Off';
+  ui.echo.setAttribute('aria-pressed', String(echoOn));
+}
+
+function readSetting(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSetting(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private browsing can refuse storage; the setting just isn't remembered.
+  }
+}
+
+// ---------- playback ----------
+
+function play(buf: AudioBuffer): void {
+  audio.play(buf, { echo: echoOn, onEnded: showIdle });
+  setState('playing');
+  setStatus('Playing', formatDuration(buf.duration), 'Tap to stop, or hold to record again.');
+}
+
+// ---------- recording ----------
+
+function startRecording(): void {
+  audio.startRecording();
+  recordStartedAt = performance.now();
+  setState('recording');
+  setStatus('Recording', '0:00');
+  tickTimer = setInterval(() => {
+    ui.value.textContent = formatDuration((performance.now() - recordStartedAt) / 1000);
+  }, 250);
+  maxTimer = setTimeout(() => void finishRecording(), MAX_RECORD_SEC * 1000);
+}
+
+function clearTimers(): void {
+  clearInterval(tickTimer);
+  clearTimeout(maxTimer);
+}
+
+async function finishRecording(): Promise<void> {
+  const thisPress = press;
+  if (state !== 'recording' || !thisPress) return;
+  clearTimers();
+  const action = releaseAction({
+    heldMs: performance.now() - recordStartedAt,
+    wasPlaying: thisPress.wasPlaying,
+    hasClip: lastClip !== null,
+  });
+  setState('waiting');
+  const samples = await audio.stopRecording();
+  if (press !== thisPress) return; // the app went to the background meanwhile
+
+  switch (action) {
+    case 'stop':
+      showIdle();
+      return;
+    case 'replay':
+      if (lastClip) play(lastClip);
+      return;
+    case 'hint':
+      setState('idle');
+      setStatus('Keep holding the button while you speak.', '', 'Let go to hear it back.');
+      return;
+    case 'keep':
+      if (samples.length === 0) {
+        audio.releaseMic(); // reopen it fresh on the next press
+        setState('idle');
+        setStatus('Nothing was recorded.', '', "Check the microphone isn't in use by another app, then try again.");
+        return;
+      }
+      lastClip = audio.createBuffer(samples);
+      lastClipId = null;
+      play(lastClip);
+      void renderList();
+  }
+}
+
+// ---------- the button ----------
+
+async function onPress(pointerId?: number): Promise<void> {
+  if (state === 'waiting' || state === 'recording') return;
+  if (pointerId !== undefined) ui.button.setPointerCapture(pointerId);
+
+  const thisPress: Press = { released: false, wasPlaying: state === 'playing' };
+  press = thisPress;
+  audio.stopPlayback();
+  setState('waiting');
+
+  try {
+    const firstTime = !audio.hasOpenedMic;
+    await audio.openMic();
+    if (press !== thisPress) return;
+    if (thisPress.released) {
+      // Let go while the mic was opening, for example at the permission prompt.
+      if (firstTime) {
+        setState('idle');
+        setStatus('Microphone ready.', '', 'Now hold the button and speak.');
+        return;
+      }
+      const action = releaseAction({ heldMs: 0, wasPlaying: thisPress.wasPlaying, hasClip: lastClip !== null });
+      if (action === 'replay' && lastClip) play(lastClip);
+      else showIdle();
+      return;
+    }
+    startRecording();
+  } catch (err) {
+    if (press !== thisPress) return;
+    console.error(err);
+    audio.releaseMic();
+    setState('idle');
+    setStatus(micErrorMessage(err, window.isSecureContext));
+  }
+}
+
+function onRelease(): void {
+  if (!press || press.released) return;
+  press.released = true;
+  if (state === 'recording') void finishRecording();
+}
+
+ui.button.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  void onPress(e.pointerId);
+});
+ui.button.addEventListener('pointerup', onRelease);
+ui.button.addEventListener('pointercancel', onRelease);
+ui.button.addEventListener('lostpointercapture', onRelease);
+ui.button.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+});
+
+// The space bar works like the button, unless another control has focus.
+function spaceIsForUs(e: KeyboardEvent): boolean {
+  return e.code === 'Space' && (e.target === document.body || e.target === ui.button);
+}
+document.addEventListener('keydown', (e) => {
+  if (!spaceIsForUs(e)) return;
+  e.preventDefault();
+  if (!e.repeat) void onPress();
+});
+document.addEventListener('keyup', (e) => {
+  if (!spaceIsForUs(e)) return;
+  e.preventDefault();
+  onRelease();
+});
+
+// In the background: stop everything and free the microphone, so the phone's
+// "mic in use" indicator goes away and other apps can use it.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  press = null; // cancels any press or stop still in progress
+  clearTimers();
+  audio.discardRecording();
+  audio.stopPlayback();
+  audio.releaseMic();
+  showIdle();
+});
+
+// ---------- echo ----------
+
+ui.echo.addEventListener('click', () => {
+  echoOn = !echoOn;
+  writeSetting(ECHO_SETTING, echoOn ? 'on' : 'off');
+  updateControls();
+  if (state === 'playing' && lastClip) play(lastClip); // hear the difference straight away
+});
+
+// ---------- saved recordings ----------
+
+async function saveLast(): Promise<void> {
+  const clip = lastClip;
+  if (!clip || lastClipId !== null) return;
+  ui.save.disabled = true;
+  const now = new Date();
+  try {
+    const store = await storePromise;
+    const id = await store.add({
+      name: recordingName(now),
+      createdAt: now.getTime(),
+      duration: clip.duration,
+      sampleRate: clip.sampleRate,
+      pcm: floatToInt16(clip.getChannelData(0)).buffer,
+    });
+    if (lastClip === clip) lastClipId = id;
+    // Ask the browser not to clear saved recordings when space runs low.
+    void navigator.storage.persist().catch(() => false);
+  } catch (err) {
+    console.error(err);
+    setStatus("Couldn't save.", '', 'The phone may be out of space.');
+  }
+  updateControls();
+  await renderList();
+}
+
+async function playSaved(id: number): Promise<void> {
+  if (state === 'recording' || state === 'waiting') return;
+  try {
+    const [store] = await Promise.all([storePromise, audio.prepare()]);
+    const recording = await store.get(id);
+    if (!recording) {
+      await renderList();
+      return;
+    }
+    lastClip = audio.createBuffer(int16ToFloat(new Int16Array(recording.pcm)), recording.sampleRate);
+    lastClipId = id;
+    play(lastClip);
+    await renderList();
+  } catch (err) {
+    console.error(err);
+    setStatus("Couldn't play that recording.");
+  }
+}
+
+async function deleteSaved(id: number): Promise<void> {
+  try {
+    const store = await storePromise;
+    await store.delete(id);
+    // If it's the one loaded, it stays in memory and can be saved again straight away.
+    if (lastClipId === id) lastClipId = null;
+  } catch (err) {
+    console.error(err);
+    setStatus("Couldn't delete that recording.");
+  }
+  updateControls();
+  await renderList();
+}
+
+function messageRow(text: string): HTMLLIElement {
+  const li = document.createElement('li');
+  li.className = 'empty';
+  li.textContent = text;
+  return li;
+}
+
+function span(className: string, text: string): HTMLSpanElement {
+  const el = document.createElement('span');
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+function recordingRow(recording: Recording): HTMLLIElement {
+  const li = document.createElement('li');
+  if (recording.id === lastClipId) li.className = 'current';
+  const duration = formatDuration(recording.duration);
+
+  const playBtn = document.createElement('button');
+  playBtn.type = 'button';
+  playBtn.className = 'item';
+  const tri = span('tri', '▶');
+  tri.setAttribute('aria-hidden', 'true');
+  // Read out as "Play 19 Dec, 21:50, 0:05".
+  playBtn.append(
+    tri,
+    span('visually-hidden', 'Play '),
+    span('name', recording.name),
+    span('visually-hidden', ', '),
+    span('dur', duration),
+  );
+  playBtn.addEventListener('click', () => void playSaved(recording.id));
+
+  // Deleting takes two taps: the first asks, the second deletes.
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'del';
+  const deleteLabel = `Delete ${recording.name}`;
+  del.textContent = '✕';
+  del.setAttribute('aria-label', deleteLabel);
+  let disarm: ReturnType<typeof setTimeout> | undefined;
+  del.addEventListener('click', () => {
+    if (disarm !== undefined) {
+      clearTimeout(disarm);
+      void deleteSaved(recording.id);
+      return;
+    }
+    del.textContent = 'Delete?';
+    del.setAttribute('aria-label', `${deleteLabel}? Tap again to confirm`);
+    del.classList.add('armed');
+    disarm = setTimeout(() => {
+      disarm = undefined;
+      del.textContent = '✕';
+      del.setAttribute('aria-label', deleteLabel);
+      del.classList.remove('armed');
+    }, DELETE_CONFIRM_MS);
+  });
+
+  li.append(playBtn, del);
+  return li;
+}
+
+async function renderList(): Promise<void> {
+  let recordings: Recording[];
+  try {
+    const store = await storePromise;
+    recordings = await store.list();
+  } catch (err) {
+    console.error(err);
+    storageOk = false;
+    updateControls();
+    ui.list.replaceChildren(messageRow("Saving isn't available in this browser."));
+    return;
+  }
+  ui.list.replaceChildren(
+    ...(recordings.length > 0 ? recordings.map(recordingRow) : [messageRow('No saved recordings yet.')]),
+  );
+}
+
+ui.save.addEventListener('click', () => void saveLast());
+
+// ---------- start ----------
+
+updateControls();
+void renderList();
+registerSW({ immediate: true });
