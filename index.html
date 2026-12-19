@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Echo</title>
+  <meta name="theme-color" content="#111418">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <style>
+    :root {
+      --bg: #111418;
+      --fg: #e8eaed;
+      --dim: #8a9099;
+      --idle: #2b8cff;
+      --rec: #ff3b4e;
+      --play: #20c07a;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%;
+      background: var(--bg); color: var(--fg);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      /* stop long-press from selecting text, opening menus or scrolling */
+      -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none;
+    }
+    main {
+      height: 100%;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 2.5rem;
+      padding: env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);
+    }
+    #btn {
+      width: min(70vw, 70vh, 320px); aspect-ratio: 1;
+      border-radius: 50%; border: none;
+      background: var(--idle); color: #fff;
+      font: inherit; font-size: 1.4rem; font-weight: 600;
+      touch-action: none;
+      cursor: pointer;
+      box-shadow: 0 0 0 0 transparent;
+      transition: background-color .12s, transform .12s;
+    }
+    #btn:active { transform: scale(.97); }
+    body.recording #btn { background: var(--rec); animation: pulse 1.2s infinite; }
+    body.playing #btn { background: var(--play); }
+    @keyframes pulse {
+      0%   { box-shadow: 0 0 0 0 rgba(255,59,78,.55); }
+      100% { box-shadow: 0 0 0 28px rgba(255,59,78,0); }
+    }
+    #status { min-height: 3em; text-align: center; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
+    #status strong { color: var(--fg); font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    <button id="btn" type="button">Hold</button>
+    <div id="status">Hold the button and speak.<br>Let go to hear it back.</div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
