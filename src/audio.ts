@@ -15,8 +15,6 @@ const RESUME_TIMEOUT_MS = 3000;
 /** How long a newly opened microphone gets to start sending sound. */
 const MIC_START_TIMEOUT_MS = 3000;
 
-export const ECHO = { delaySec: 0.28, feedback: 0.45, wet: 0.6 } as const;
-
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private workletLoaded: Promise<void> | null = null;
@@ -27,7 +25,6 @@ export class AudioEngine {
   private onStopped: (() => void) | null = null;
   private onStarted: (() => void) | null = null;
   private player: AudioBufferSourceNode | null = null;
-  private echoNodes: AudioNode[] = [];
   private micEverOpened = false;
 
   /** True once the person has allowed the microphone in this session. */
@@ -172,42 +169,23 @@ export class AudioEngine {
     return buf;
   }
 
-  /** Plays a clip, replacing anything already playing. */
-  play(buf: AudioBuffer, options: { echo: boolean; onEnded: () => void }): void {
+  /** Plays a buffer, replacing anything already playing. */
+  play(buf: AudioBuffer, onEnded: () => void): void {
     if (!this.ctx) throw new Error('Audio is not prepared');
-    const ctx = this.ctx;
     this.stopPlayback();
-    const src = ctx.createBufferSource();
+    const src = this.ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
-    if (options.echo) {
-      // A delay that feeds back into itself, so each repeat is a little quieter.
-      const delay = ctx.createDelay(1);
-      delay.delayTime.value = ECHO.delaySec;
-      const feedback = ctx.createGain();
-      feedback.gain.value = ECHO.feedback;
-      const wet = ctx.createGain();
-      wet.gain.value = ECHO.wet;
-      src.connect(delay);
-      delay.connect(feedback);
-      feedback.connect(delay);
-      delay.connect(wet);
-      wet.connect(ctx.destination);
-      this.echoNodes = [delay, feedback, wet];
-    }
+    src.connect(this.ctx.destination);
     src.onended = () => {
       if (this.player !== src) return;
       this.player = null;
-      options.onEnded();
+      onEnded();
     };
     this.player = src;
     src.start();
   }
 
   stopPlayback(): void {
-    // Cut any echo still ringing, so the next recording doesn't pick it up.
-    for (const node of this.echoNodes) node.disconnect();
-    this.echoNodes = [];
     const player = this.player;
     if (!player) return;
     this.player = null;

@@ -11,6 +11,18 @@ export function formatDuration(seconds: number): string {
   return `${String(m)}:${String(s).padStart(2, '0')}`;
 }
 
+/**
+ * How long an echo rings on after the sound stops: until its repeats fall
+ * below `floorDb` (default -60 dB, effectively silent).
+ */
+export function echoTailSeconds(echo: { delaySec: number; feedback: number; wet: number }, floorDb = -60): number {
+  if (echo.wet <= 0 || echo.feedback <= 0) return echo.wet > 0 ? echo.delaySec : 0;
+  const floor = 10 ** (floorDb / 20);
+  // Repeat n (from 1) has level wet * feedback^(n-1).
+  const repeats = Math.max(1, Math.ceil(Math.log(floor / echo.wet) / Math.log(echo.feedback)) + 1);
+  return repeats * echo.delaySec;
+}
+
 /** Joins the sample batches sent by the recorder worklet. */
 export function concatFloat32(chunks: readonly Float32Array[]): Float32Array<ArrayBuffer> {
   const length = chunks.reduce((n, c) => n + c.length, 0);

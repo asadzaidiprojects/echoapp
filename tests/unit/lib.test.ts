@@ -3,6 +3,7 @@ import {
   AudioStartError,
   MIN_HOLD_MS,
   concatFloat32,
+  echoTailSeconds,
   encodeWav,
   floatToInt16,
   formatDuration,
@@ -184,5 +185,28 @@ describe('encodeWav', () => {
 describe('wavFileName', () => {
   it('is dated and sortable', () => {
     expect(wavFileName(new Date(2026, 0, 2, 3, 4, 5))).toBe('Echo 2026-01-02 03-04-05.wav');
+  });
+});
+
+describe('echoTailSeconds', () => {
+  it('lasts until the repeats fall below -60 dB', () => {
+    // 0.6 * 0.45^(n-1) < 0.001 first at n = 10, so ten repeats of 0.28 s.
+    expect(echoTailSeconds({ delaySec: 0.28, feedback: 0.45, wet: 0.6 })).toBeCloseTo(2.8);
+  });
+
+  it('is longer with more feedback', () => {
+    const short = echoTailSeconds({ delaySec: 0.3, feedback: 0.3, wet: 0.5 });
+    const long = echoTailSeconds({ delaySec: 0.3, feedback: 0.7, wet: 0.5 });
+    expect(long).toBeGreaterThan(short);
+  });
+
+  it('is one repeat with no feedback, and nothing with no echo', () => {
+    expect(echoTailSeconds({ delaySec: 0.25, feedback: 0, wet: 0.5 })).toBe(0.25);
+    expect(echoTailSeconds({ delaySec: 0.25, feedback: 0.5, wet: 0 })).toBe(0);
+  });
+
+  it('respects a custom floor', () => {
+    const echo = { delaySec: 0.2, feedback: 0.5, wet: 1 };
+    expect(echoTailSeconds(echo, -20)).toBeLessThan(echoTailSeconds(echo, -60));
   });
 });
