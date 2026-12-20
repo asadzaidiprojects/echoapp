@@ -203,6 +203,14 @@ button:focus-visible {
   font-size: 0.8rem;
 }
 
+#list .tag {
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.6rem;
+  background: #2a3a55;
+  color: var(--fg);
+  font-size: 0.75rem;
+}
+
 #list .dur {
   margin-left: auto;
   color: var(--dim);

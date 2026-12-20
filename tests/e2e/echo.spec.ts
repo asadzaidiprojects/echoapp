@@ -1,4 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import { EXPECTS_CONSOLE_ERRORS, EchoPage, expect, test } from './fixtures';
 
 // Recordings are timed by the audio clock. With no sound card, headless
@@ -330,6 +331,100 @@ test.describe('echo effect', () => {
     await echo.echoToggle.click();
     await echo.expectState('playing'); // restarted with the echo
     expect(await delays()).toBe(1);
+  });
+});
+
+test.describe('echo in saved and shared recordings', () => {
+  /** Counts delay nodes (one per echo render) and captures shared files. */
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { delays: number; shared: { seconds: number }[] };
+      w.delays = 0;
+      w.shared = [];
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with apply() below
+      const original = BaseAudioContext.prototype.createDelay;
+      BaseAudioContext.prototype.createDelay = function (this: BaseAudioContext, ...args) {
+        w.delays++;
+        return original.apply(this, args);
+      };
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: async (data: ShareData) => {
+          for (const file of data.files ?? []) {
+            const view = new DataView(await file.arrayBuffer());
+            const sampleRate = view.getUint32(24, true);
+            w.shared.push({ seconds: view.getUint32(40, true) / 2 / sampleRate });
+          }
+        },
+      });
+    });
+  });
+
+  const delays = (page: Page) => page.evaluate(() => (window as unknown as { delays: number }).delays);
+  const shared = (page: Page) =>
+    page.evaluate(() => (window as unknown as { shared: { seconds: number }[] }).shared.map((f) => f.seconds));
+  const savedEcho = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<boolean[]>((resolve, reject) => {
+          const open = indexedDB.open('echo');
+          open.onerror = () => {
+            reject(new Error('open failed'));
+          };
+          open.onsuccess = () => {
+            const get = open.result.transaction('recordings').objectStore('recordings').getAll();
+            get.onsuccess = () => {
+              resolve((get.result as { echo?: boolean }[]).map((r) => r.echo === true));
+            };
+          };
+        }),
+    );
+
+  test('a recording saved with echo keeps it, and plays with it once', async ({ page }) => {
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.echoToggle.click();
+    await echo.record(800);
+    await echo.save.click();
+    await expect(echo.save).toHaveText('Saved ✓');
+    await expect(page.locator('#list .tag')).toHaveText('Echo');
+    expect(await savedEcho(page)).toEqual([true]);
+
+    await page.reload();
+    await page.getByRole('button', { name: /^Play / }).click();
+    await echo.expectState('playing');
+    await expect(echo.echoToggle).toHaveText('Echo: On');
+    expect(await delays(page)).toBe(1); // one echo, not one on top of another
+  });
+
+  test('switching echo while a saved recording is loaded changes that recording', async ({ page }) => {
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.record(800);
+    await echo.save.click();
+    await expect(echo.save).toHaveText('Saved ✓');
+    await expect(page.locator('#list .tag')).toHaveCount(0);
+
+    await echo.echoToggle.click();
+    await expect(page.locator('#list .tag')).toHaveText('Echo');
+    expect(await savedEcho(page)).toEqual([true]);
+    await page.reload();
+    await expect(page.locator('#list .tag')).toHaveText('Echo');
+  });
+
+  test('a shared recording includes the echo, fading out after the voice', async ({ page }) => {
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.record(800);
+    await echo.expectState('idle');
+    await echo.share.click();
+    await expect.poll(() => shared(page)).toHaveLength(1);
+
+    await echo.echoToggle.click();
+    await echo.share.click();
+    await expect.poll(() => shared(page)).toHaveLength(2);
+    const [dry = 0, wet = 0] = await shared(page);
+    expect(wet - dry).toBeCloseTo(2.8, 1); // the echo's tail
   });
 });
 

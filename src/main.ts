@@ -72,6 +72,8 @@ interface Clip {
   /** Its id in saved recordings, or null if it isn't saved. */
   id: number | null;
   recordedAt: Date;
+  /** Play, save and share it with the echo effect. */
+  echo: boolean;
   /** What you hear, kept once rendered. */
   heard: { echo: boolean; buffer: AudioBuffer } | null;
 }
@@ -80,7 +82,8 @@ interface Clip {
 let current: Clip | null = null;
 /** Bumped by every play and stop, so a render that finishes late can tell it's stale. */
 let playRequest = 0;
-let echoOn = readSetting(ECHO_SETTING) === 'on';
+/** The echo setting for new recordings: whatever was chosen last. */
+let defaultEcho = readSetting(ECHO_SETTING) === 'on';
 let storageOk = true;
 
 // ---------- display ----------
@@ -116,8 +119,9 @@ function updateControls(): void {
   ui.save.textContent = saved ? 'Saved ✓' : 'Save';
   ui.share.disabled = busy || !current;
   ui.share.textContent = canShareFiles ? 'Share' : 'Download';
-  ui.echo.textContent = echoOn ? 'Echo: On' : 'Echo: Off';
-  ui.echo.setAttribute('aria-pressed', String(echoOn));
+  const echo = current?.echo ?? defaultEcho;
+  ui.echo.textContent = echo ? 'Echo: On' : 'Echo: Off';
+  ui.echo.setAttribute('aria-pressed', String(echo));
 }
 
 function readSetting(key: string): string | null {
@@ -138,10 +142,10 @@ function writeSetting(key: string, value: string): void {
 
 // ---------- playback ----------
 
-/** What you hear for a clip with the current settings, rendered once and kept. */
+/** What you hear for a clip, rendered once and kept until its settings change. */
 async function heard(clip: Clip): Promise<AudioBuffer> {
-  if (clip.heard?.echo === echoOn) return clip.heard.buffer;
-  const echo = echoOn;
+  if (clip.heard?.echo === clip.echo) return clip.heard.buffer;
+  const echo = clip.echo;
   const buffer = await render(clip.dry, { echo });
   clip.heard = { echo, buffer };
   return buffer;
@@ -207,7 +211,7 @@ async function finishRecording(): Promise<void> {
     setStatus('Nothing was recorded.', '', "Check the microphone isn't in use by another app, then try again.");
     return;
   }
-  current = { dry: audio.createBuffer(samples), id: null, recordedAt: new Date(), heard: null };
+  current = { dry: audio.createBuffer(samples), id: null, recordedAt: new Date(), echo: defaultEcho, heard: null };
   void play(current);
   void renderList();
 }
@@ -310,12 +314,31 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- echo ----------
 
-ui.echo.addEventListener('click', () => {
-  echoOn = !echoOn;
-  writeSetting(ECHO_SETTING, echoOn ? 'on' : 'off');
+// Echo belongs to the current recording (saved ones remember it), and new
+// recordings start with whatever was chosen last.
+ui.echo.addEventListener('click', () => void toggleEcho());
+
+async function toggleEcho(): Promise<void> {
+  const echo = !(current?.echo ?? defaultEcho);
+  defaultEcho = echo;
+  writeSetting(ECHO_SETTING, echo ? 'on' : 'off');
+  const clip = current;
+  if (clip) clip.echo = echo;
   updateControls();
-  if (state === 'playing' && current) void play(current); // hear the difference straight away
-});
+  if (!clip) return;
+  if (state === 'playing')
+    void play(clip); // hear the difference straight away
+  else void heard(clip).catch(() => undefined); // ready for Share, which must not wait
+  if (clip.id !== null) {
+    try {
+      await (await storePromise).setEcho(clip.id, echo);
+    } catch (err) {
+      console.error(err);
+      setStatus("Couldn't change the saved recording.");
+    }
+    await renderList();
+  }
+}
 
 // ---------- saved recordings ----------
 
@@ -331,6 +354,7 @@ async function saveLast(): Promise<void> {
       duration: clip.dry.duration,
       sampleRate: clip.dry.sampleRate,
       pcm: floatToInt16(clip.dry.getChannelData(0)).buffer,
+      echo: clip.echo,
     });
     // Ask the browser not to clear saved recordings when space runs low.
     void navigator.storage.persist().catch(() => false);
@@ -355,6 +379,7 @@ async function playSaved(id: number): Promise<void> {
       dry: audio.createBuffer(int16ToFloat(new Int16Array(recording.pcm)), recording.sampleRate),
       id,
       recordedAt: new Date(recording.createdAt),
+      echo: recording.echo,
       heard: null,
     };
     await play(current);
@@ -403,11 +428,12 @@ function recordingRow(recording: Recording): HTMLLIElement {
   playBtn.className = 'item';
   const tri = span('tri', '▶');
   tri.setAttribute('aria-hidden', 'true');
-  // Read out as "Play 19 Dec, 21:50, 0:05".
+  // Read out as "Play 19 Dec, 21:50, Echo, 0:05".
   playBtn.append(
     tri,
     span('visually-hidden', 'Play '),
     span('name', recording.name),
+    ...(recording.echo ? [span('visually-hidden', ', '), span('tag', 'Echo')] : []),
     span('visually-hidden', ', '),
     span('dur', duration),
   );
@@ -474,17 +500,19 @@ const canShareFiles = (() => {
   }
 })();
 
-function currentFile(): File | null {
-  if (!current) return null;
-  const { dry, recordedAt } = current;
-  const wav = encodeWav(floatToInt16(dry.getChannelData(0)), dry.sampleRate);
+function toWavFile(buffer: AudioBuffer, recordedAt: Date): File {
+  const wav = encodeWav(floatToInt16(buffer.getChannelData(0)), buffer.sampleRate);
   return new File([wav], wavFileName(recordedAt), { type: 'audio/wav' });
 }
 
+/** Shares what you hear, echo included. */
 async function shareLast(): Promise<void> {
-  // Build the file before any await: sharing must start within the tap.
-  const file = currentFile();
-  if (!file) return;
+  const clip = current;
+  if (!clip) return;
+  // Sharing has to start soon after the tap, so use the render already made
+  // for playback when there is one, and only render if there isn't.
+  const buffer = clip.heard?.echo === clip.echo ? clip.heard.buffer : await heard(clip);
+  const file = toWavFile(buffer, clip.recordedAt);
   if (!canShareFiles) {
     download(file);
     return;

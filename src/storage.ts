@@ -10,16 +10,21 @@ export interface NewRecording {
   /** Seconds. */
   duration: number;
   sampleRate: number;
-  /** Mono 16-bit PCM samples. */
+  /** Mono 16-bit PCM samples, as recorded: effects are applied when played. */
   pcm: ArrayBuffer;
+  /** Play it with the echo effect. */
+  echo: boolean;
 }
 
 export interface Recording extends NewRecording {
   id: number;
 }
 
-/** As stored: the id is assigned by IndexedDB on insert. */
-type StoredRecording = NewRecording & { id?: number };
+/**
+ * As stored. The id is assigned by IndexedDB on insert, and recordings saved
+ * before the echo setting existed don't have one.
+ */
+type StoredRecording = Omit<NewRecording, 'echo'> & { id?: number; echo?: boolean };
 
 interface EchoSchema extends DBSchema {
   recordings: {
@@ -66,6 +71,14 @@ export class RecordingStore {
     });
   }
 
+  /** Changes whether a saved recording plays with echo. */
+  async setEcho(id: number, echo: boolean): Promise<void> {
+    const tx = this.db.transaction('recordings', 'readwrite');
+    const row = await tx.store.get(id);
+    if (row) await tx.store.put({ ...row, echo });
+    await tx.done;
+  }
+
   delete(id: number): Promise<void> {
     return this.db.delete('recordings', id);
   }
@@ -75,6 +88,7 @@ export class RecordingStore {
   }
 }
 
+/** Reads a stored row into a Recording, filling in defaults for older rows. */
 function withId(row: StoredRecording): Recording | undefined {
-  return row.id === undefined ? undefined : { ...row, id: row.id };
+  return row.id === undefined ? undefined : { ...row, id: row.id, echo: row.echo ?? false };
 }
