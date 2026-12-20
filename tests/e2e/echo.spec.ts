@@ -308,13 +308,13 @@ test.describe('echo effect', () => {
   });
 
   test('adds a feedback delay to playback only when on', async ({ page }) => {
-    // Count the delay nodes the app creates.
+    // Count the delay nodes the app creates, in live or offline contexts.
     await page.addInitScript(() => {
       const w = window as unknown as { delays: number };
       w.delays = 0;
       // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with apply() below
-      const original = AudioContext.prototype.createDelay;
-      AudioContext.prototype.createDelay = function (this: AudioContext, ...args) {
+      const original = BaseAudioContext.prototype.createDelay;
+      BaseAudioContext.prototype.createDelay = function (this: BaseAudioContext, ...args) {
         w.delays++;
         return original.apply(this, args);
       };

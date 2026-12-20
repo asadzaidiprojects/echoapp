@@ -14,6 +14,7 @@ import {
   type ReleaseAction,
   wavFileName,
 } from './lib';
+import { render } from './render';
 import { RecordingStore, type Recording } from './storage';
 
 const MAX_RECORD_SEC = 300; // stops on its own after 5 minutes
@@ -65,9 +66,20 @@ let recordStartedAt = 0;
 let tickTimer: ReturnType<typeof setInterval> | undefined;
 let maxTimer: ReturnType<typeof setTimeout> | undefined;
 
-let lastClip: AudioBuffer | null = null; // the last recording, or the saved one being played
-let lastClipId: number | null = null; // its id in saved recordings, or null if unsaved
-let lastClipDate = new Date(); // when it was recorded, for its file name
+/** A recording: the audio as captured, and where it came from. */
+interface Clip {
+  dry: AudioBuffer;
+  /** Its id in saved recordings, or null if it isn't saved. */
+  id: number | null;
+  recordedAt: Date;
+  /** What you hear, kept once rendered. */
+  heard: { echo: boolean; buffer: AudioBuffer } | null;
+}
+
+/** The last recording, or the saved one last played: what a tap replays. */
+let current: Clip | null = null;
+/** Bumped by every play and stop, so a render that finishes late can tell it's stale. */
+let playRequest = 0;
 let echoOn = readSetting(ECHO_SETTING) === 'on';
 let storageOk = true;
 
@@ -90,8 +102,8 @@ function setState(next: State): void {
 
 function showIdle(): void {
   setState('idle');
-  if (lastClip) {
-    setStatus('Last recording', formatDuration(lastClip.duration), 'Tap to replay, or hold to record again.');
+  if (current) {
+    setStatus('Last recording', formatDuration(current.dry.duration), 'Tap to replay, or hold to record again.');
   } else {
     setStatus('Hold the button and speak.', '', 'Let go to hear it back.');
   }
@@ -99,10 +111,10 @@ function showIdle(): void {
 
 function updateControls(): void {
   const busy = state === 'recording' || state === 'waiting';
-  const saved = lastClip !== null && lastClipId !== null;
-  ui.save.disabled = !storageOk || busy || !lastClip || saved;
+  const saved = current !== null && current.id !== null;
+  ui.save.disabled = !storageOk || busy || !current || saved;
   ui.save.textContent = saved ? 'Saved ✓' : 'Save';
-  ui.share.disabled = busy || !lastClip;
+  ui.share.disabled = busy || !current;
   ui.share.textContent = canShareFiles ? 'Share' : 'Download';
   ui.echo.textContent = echoOn ? 'Echo: On' : 'Echo: Off';
   ui.echo.setAttribute('aria-pressed', String(echoOn));
@@ -126,10 +138,33 @@ function writeSetting(key: string, value: string): void {
 
 // ---------- playback ----------
 
-function play(buf: AudioBuffer): void {
-  audio.play(buf, { echo: echoOn, onEnded: showIdle });
-  setState('playing');
-  setStatus('Playing', formatDuration(buf.duration), 'Tap to stop, or hold to record again.');
+/** What you hear for a clip with the current settings, rendered once and kept. */
+async function heard(clip: Clip): Promise<AudioBuffer> {
+  if (clip.heard?.echo === echoOn) return clip.heard.buffer;
+  const echo = echoOn;
+  const buffer = await render(clip.dry, { echo });
+  clip.heard = { echo, buffer };
+  return buffer;
+}
+
+async function play(clip: Clip): Promise<void> {
+  const request = ++playRequest;
+  try {
+    const buffer = await heard(clip);
+    if (request !== playRequest) return; // a press or another play came first
+    audio.play(buffer, showIdle);
+    setState('playing');
+    setStatus('Playing', formatDuration(clip.dry.duration), 'Tap to stop, or hold to record again.');
+  } catch (err) {
+    console.error(err);
+    setState('idle');
+    setStatus("Couldn't play that recording.");
+  }
+}
+
+function stopPlayback(): void {
+  playRequest++;
+  audio.stopPlayback();
 }
 
 // ---------- recording ----------
@@ -156,7 +191,7 @@ async function finishRecording(): Promise<void> {
   const action = releaseAction({
     heldMs: performance.now() - recordStartedAt,
     wasPlaying: thisPress.wasPlaying,
-    hasClip: lastClip !== null,
+    hasClip: current !== null,
   });
   setState('waiting');
   const samples = await audio.stopRecording();
@@ -172,17 +207,15 @@ async function finishRecording(): Promise<void> {
     setStatus('Nothing was recorded.', '', "Check the microphone isn't in use by another app, then try again.");
     return;
   }
-  lastClip = audio.createBuffer(samples);
-  lastClipId = null;
-  lastClipDate = new Date();
-  play(lastClip);
+  current = { dry: audio.createBuffer(samples), id: null, recordedAt: new Date(), heard: null };
+  void play(current);
   void renderList();
 }
 
 /** A press too short to be a recording. */
 function onTap(action: Exclude<ReleaseAction, 'keep'>): void {
-  if (action === 'replay' && lastClip) {
-    play(lastClip);
+  if (action === 'replay' && current) {
+    void play(current);
   } else if (action === 'hint') {
     setState('idle');
     setStatus('Keep holding the button while you speak.', '', 'Let go to hear it back.');
@@ -199,7 +232,7 @@ async function onPress(pointerId?: number): Promise<void> {
 
   const thisPress: Press = { released: false, wasPlaying: state === 'playing' };
   press = thisPress;
-  audio.stopPlayback();
+  stopPlayback();
   setState('waiting');
 
   try {
@@ -216,7 +249,7 @@ async function onPress(pointerId?: number): Promise<void> {
         setStatus('Microphone ready.', '', 'Now hold the button and speak.');
         return;
       }
-      const action = releaseAction({ heldMs: 0, wasPlaying: thisPress.wasPlaying, hasClip: lastClip !== null });
+      const action = releaseAction({ heldMs: 0, wasPlaying: thisPress.wasPlaying, hasClip: current !== null });
       if (action !== 'keep') onTap(action);
       return;
     }
@@ -270,7 +303,7 @@ document.addEventListener('visibilitychange', () => {
   press = null; // cancels any press or stop still in progress
   clearTimers();
   audio.discardRecording();
-  audio.stopPlayback();
+  stopPlayback();
   audio.releaseMic();
   showIdle();
 });
@@ -281,26 +314,24 @@ ui.echo.addEventListener('click', () => {
   echoOn = !echoOn;
   writeSetting(ECHO_SETTING, echoOn ? 'on' : 'off');
   updateControls();
-  if (state === 'playing' && lastClip) play(lastClip); // hear the difference straight away
+  if (state === 'playing' && current) void play(current); // hear the difference straight away
 });
 
 // ---------- saved recordings ----------
 
 async function saveLast(): Promise<void> {
-  const clip = lastClip;
-  if (!clip || lastClipId !== null) return;
+  const clip = current;
+  if (clip?.id !== null) return; // nothing recorded, or already saved
   ui.save.disabled = true;
-  const recordedAt = lastClipDate;
   try {
     const store = await storePromise;
-    const id = await store.add({
-      name: recordingName(recordedAt),
-      createdAt: recordedAt.getTime(),
-      duration: clip.duration,
-      sampleRate: clip.sampleRate,
-      pcm: floatToInt16(clip.getChannelData(0)).buffer,
+    clip.id = await store.add({
+      name: recordingName(clip.recordedAt),
+      createdAt: clip.recordedAt.getTime(),
+      duration: clip.dry.duration,
+      sampleRate: clip.dry.sampleRate,
+      pcm: floatToInt16(clip.dry.getChannelData(0)).buffer,
     });
-    if (lastClip === clip) lastClipId = id;
     // Ask the browser not to clear saved recordings when space runs low.
     void navigator.storage.persist().catch(() => false);
   } catch (err) {
@@ -320,10 +351,13 @@ async function playSaved(id: number): Promise<void> {
       await renderList();
       return;
     }
-    lastClip = audio.createBuffer(int16ToFloat(new Int16Array(recording.pcm)), recording.sampleRate);
-    lastClipId = id;
-    lastClipDate = new Date(recording.createdAt);
-    play(lastClip);
+    current = {
+      dry: audio.createBuffer(int16ToFloat(new Int16Array(recording.pcm)), recording.sampleRate),
+      id,
+      recordedAt: new Date(recording.createdAt),
+      heard: null,
+    };
+    await play(current);
     await renderList();
   } catch (err) {
     console.error(err);
@@ -336,7 +370,7 @@ async function deleteSaved(id: number): Promise<void> {
     const store = await storePromise;
     await store.delete(id);
     // If it's the one loaded, it stays in memory and can be saved again straight away.
-    if (lastClipId === id) lastClipId = null;
+    if (current?.id === id) current.id = null;
   } catch (err) {
     console.error(err);
     setStatus("Couldn't delete that recording.");
@@ -361,7 +395,7 @@ function span(className: string, text: string): HTMLSpanElement {
 
 function recordingRow(recording: Recording): HTMLLIElement {
   const li = document.createElement('li');
-  if (recording.id === lastClipId) li.className = 'current';
+  if (recording.id === current?.id) li.className = 'current';
   const duration = formatDuration(recording.duration);
 
   const playBtn = document.createElement('button');
@@ -441,9 +475,10 @@ const canShareFiles = (() => {
 })();
 
 function currentFile(): File | null {
-  if (!lastClip) return null;
-  const wav = encodeWav(floatToInt16(lastClip.getChannelData(0)), lastClip.sampleRate);
-  return new File([wav], wavFileName(lastClipDate), { type: 'audio/wav' });
+  if (!current) return null;
+  const { dry, recordedAt } = current;
+  const wav = encodeWav(floatToInt16(dry.getChannelData(0)), dry.sampleRate);
+  return new File([wav], wavFileName(recordedAt), { type: 'audio/wav' });
 }
 
 async function shareLast(): Promise<void> {
