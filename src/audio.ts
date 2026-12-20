@@ -67,11 +67,13 @@ export class AudioEngine {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
-        // Off: they distort the voice, and echo cancellation makes Android
-        // route playback to the quiet "phone call" speaker.
+        // All off. On Android, asking for any of them hands the microphone to
+        // the phone's call processing: on Samsung phones that recorded
+        // muffled, phone-call quality sound, and echo cancellation also moves
+        // playback to the quiet earpiece. render() sets the level instead.
         echoCancellation: false,
         noiseSuppression: false,
-        autoGainControl: true,
+        autoGainControl: false,
       },
     });
     this.stream = stream;

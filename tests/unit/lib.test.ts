@@ -7,6 +7,9 @@ import {
   encodeWav,
   floatToInt16,
   formatDuration,
+  LEVEL,
+  levelGain,
+  peakOf,
   int16ToFloat,
   micErrorMessage,
   recordingName,
@@ -208,5 +211,40 @@ describe('echoTailSeconds', () => {
   it('respects a custom floor', () => {
     const echo = { delaySec: 0.2, feedback: 0.5, wet: 1 };
     expect(echoTailSeconds(echo, -20)).toBeLessThan(echoTailSeconds(echo, -60));
+  });
+});
+
+describe('peakOf', () => {
+  it('finds the loudest sample either side of zero', () => {
+    expect(peakOf(new Float32Array([0.1, -0.7, 0.5]))).toBeCloseTo(0.7);
+  });
+
+  it('is zero for silence or nothing', () => {
+    expect(peakOf(new Float32Array([0, 0]))).toBe(0);
+    expect(peakOf(new Float32Array(0))).toBe(0);
+  });
+});
+
+describe('levelGain', () => {
+  const target = 10 ** (LEVEL.targetPeakDb / 20); // about 0.891
+  const maxBoost = 10 ** (LEVEL.maxBoostDb / 20); // about 7.94
+
+  it('brings a loud recording down to 1 dB below the maximum', () => {
+    expect(levelGain(1) * 1).toBeCloseTo(target);
+    expect(levelGain(1.5) * 1.5).toBeCloseTo(target); // clipped input
+  });
+
+  it('raises a quiet recording to the same level', () => {
+    expect(levelGain(0.25) * 0.25).toBeCloseTo(target);
+  });
+
+  it('raises by at most 18 dB, so near-silence and hiss stay quiet', () => {
+    expect(levelGain(0.001)).toBeCloseTo(maxBoost);
+  });
+
+  it('leaves silence and nonsense alone', () => {
+    expect(levelGain(0)).toBe(1);
+    expect(levelGain(Number.NaN)).toBe(1);
+    expect(levelGain(Number.POSITIVE_INFINITY)).toBe(1);
   });
 });

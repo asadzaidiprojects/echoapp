@@ -1,7 +1,7 @@
 // Turns a recording into what you hear. Playback, saving and sharing all go
 // through render(), so they can never drift apart.
 
-import { echoTailSeconds } from './lib';
+import { echoTailSeconds, levelGain, peakOf } from './lib';
 
 export const ECHO = { delaySec: 0.28, feedback: 0.45, wet: 0.6 } as const;
 
@@ -9,7 +9,11 @@ export interface RenderOptions {
   echo: boolean;
 }
 
-/** Renders the effects into a new buffer, faster than real time, without playing it. */
+/**
+ * Renders the effects into a new buffer, faster than real time, without
+ * playing it, then sets the level: phones record at very different levels,
+ * and the echo adds to the peaks.
+ */
 export async function render(dry: AudioBuffer, options: RenderOptions): Promise<AudioBuffer> {
   const tail = options.echo ? echoTailSeconds(ECHO) : 0;
   const ctx = new OfflineAudioContext({
@@ -35,5 +39,9 @@ export async function render(dry: AudioBuffer, options: RenderOptions): Promise<
     wet.connect(ctx.destination);
   }
   src.start();
-  return ctx.startRendering();
+  const out = await ctx.startRendering();
+  const samples = out.getChannelData(0);
+  const gain = levelGain(peakOf(samples));
+  for (let i = 0; i < samples.length; i++) samples[i] = (samples[i] ?? 0) * gain;
+  return out;
 }

@@ -334,6 +334,83 @@ test.describe('echo effect', () => {
   });
 });
 
+test.describe('sound quality', () => {
+  test('asks for the raw microphone, with all phone voice processing off', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { constraints: MediaStreamConstraints[] };
+      w.constraints = [];
+      const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (constraints?: MediaStreamConstraints) => {
+        w.constraints.push(constraints ?? {});
+        return original(constraints);
+      };
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    await echo.tap();
+    await expect(echo.status).toContainText('Microphone ready');
+    const [constraints] = await page.evaluate(
+      () => (window as unknown as { constraints: MediaStreamConstraints[] }).constraints,
+    );
+    expect(constraints?.audio).toMatchObject({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    });
+  });
+
+  test('plays and shares at a consistent level, 1 dB below the maximum', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { peaks: number[] };
+      w.peaks = [];
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: async (data: ShareData) => {
+          for (const file of data.files ?? []) {
+            const pcm = new Int16Array((await file.arrayBuffer()).slice(44));
+            w.peaks.push(pcm.reduce((max, v) => Math.max(max, Math.abs(v)), 0) / 0x7fff);
+          }
+        },
+      });
+    });
+    await page.goto('./');
+    const echo = new EchoPage(page);
+    const peaks = () => page.evaluate(() => (window as unknown as { peaks: number[] }).peaks);
+
+    await echo.record(1200);
+    await echo.save.click();
+    await expect(echo.save).toHaveText('Saved ✓');
+    await echo.share.click();
+    await echo.echoToggle.click(); // the echo adds to the peaks, and is levelled too
+    await echo.share.click();
+    await expect.poll(peaks).toHaveLength(2);
+
+    // The recording as captured (saved untouched), and the level it should be brought to:
+    // -1 dB, unless that needs more than the 18 dB maximum boost.
+    const capturedPeak = await page.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const open = indexedDB.open('echo');
+          open.onerror = () => {
+            reject(new Error('open failed'));
+          };
+          open.onsuccess = () => {
+            const get = open.result.transaction('recordings').objectStore('recordings').getAll();
+            get.onsuccess = () => {
+              const [rec] = get.result as { pcm: ArrayBuffer }[];
+              const pcm = new Int16Array(rec?.pcm ?? new ArrayBuffer(0));
+              resolve(pcm.reduce((max, v) => Math.max(max, Math.abs(v)), 0) / 0x7fff);
+            };
+          };
+        }),
+    );
+    const dB = (v: number) => 20 * Math.log10(v);
+    const [dry = 0, withEcho = 0] = await peaks();
+    expect(dB(dry)).toBeCloseTo(Math.min(-1, dB(capturedPeak) + 18), 1);
+    expect(dB(withEcho)).toBeLessThanOrEqual(-0.95); // never louder than the target
+  });
+});
+
 test.describe('echo in saved and shared recordings', () => {
   /** Counts delay nodes (one per echo render) and captures shared files. */
   test.beforeEach(async ({ page }) => {
