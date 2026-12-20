@@ -23,6 +23,29 @@ export function echoTailSeconds(echo: { delaySec: number; feedback: number; wet:
   return repeats * echo.delaySec;
 }
 
+/**
+ * The level every recording is set to: its loudest point 1 dB below the
+ * maximum, so nothing distorts. Quiet recordings are raised by at most 18 dB,
+ * so near-silence and hiss aren't blown up.
+ */
+export const LEVEL = { targetPeakDb: -1, maxBoostDb: 18 } as const;
+
+/** The loudest sample, as a positive amplitude (0..1 for normal audio). */
+export function peakOf(samples: Float32Array): number {
+  let peak = 0;
+  for (const v of samples) {
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+  }
+  return peak;
+}
+
+/** The gain that brings a recording's peak to the target level: up or down. */
+export function levelGain(peak: number, level: { targetPeakDb: number; maxBoostDb: number } = LEVEL): number {
+  if (!(peak > 0) || !Number.isFinite(peak)) return 1; // silence, or nothing sensible to measure
+  return Math.min(10 ** (level.targetPeakDb / 20) / peak, 10 ** (level.maxBoostDb / 20));
+}
+
 /** Joins the sample batches sent by the recorder worklet. */
 export function concatFloat32(chunks: readonly Float32Array[]): Float32Array<ArrayBuffer> {
   const length = chunks.reduce((n, c) => n + c.length, 0);
