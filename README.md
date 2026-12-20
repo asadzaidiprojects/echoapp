@@ -7,18 +7,18 @@ Hold the button to record. Let go and it plays straight back. Tap to hear it aga
 A replacement for the Echo app on Google Play (`uk.co.projectneon.echo`), as an installable
 web app. No account, and nothing leaves the phone.
 
-| Do this                | It does                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| Hold the button        | Records                                                                                                 |
-| Let go                 | Plays it back                                                                                           |
-| Tap                    | Replays the last recording                                                                              |
-| Tap while playing      | Stops                                                                                                   |
-| **Echo: Off / On**     | Adds an echo to playback (remembered)                                                                   |
-| **Save**               | Keeps the recording on the phone                                                                        |
-| **Share**              | Sends it as a `.wav` file (WhatsApp, Messages, email…); downloads it on browsers that can't share files |
-| Tap a saved recording  | Plays it; the button then replays that one                                                              |
-| **✕** then **Delete?** | Deletes a saved recording                                                                               |
-| Space bar              | Same as the button, on a computer                                                                       |
+| Do this                | It does                                                                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Hold the button        | Records                                                                                                                            |
+| Let go                 | Plays it back                                                                                                                      |
+| Tap                    | Replays the last recording                                                                                                         |
+| Tap while playing      | Stops                                                                                                                              |
+| **Echo: Off / On**     | Adds an echo to the current recording; saved recordings keep their setting, new ones use the last choice                           |
+| **Save**               | Keeps the recording on the phone, with its echo setting                                                                            |
+| **Share**              | Sends what you hear (echo included) as a `.wav` file (WhatsApp, Messages, email…); downloads it on browsers that can't share files |
+| Tap a saved recording  | Plays it; the button then replays that one                                                                                         |
+| **✕** then **Delete?** | Deletes a saved recording                                                                                                          |
+| Space bar              | Same as the button, on a computer                                                                                                  |
 
 ## Install on a phone
 
@@ -32,15 +32,25 @@ Home Screen**). It works offline after the first visit.
 - **The microphone** stays open while the app is on screen, so recording starts the instant
   you press. It is released when the app goes to the background, and reopened on the next
   press if another app took it.
-- **Echo cancellation is off**, which stops Android routing playback to the quiet earpiece.
-- **The echo effect** is a feedback delay (280 ms, 45% feedback) on playback.
+- **All browser voice processing is off** (echo cancellation, noise suppression, automatic
+  gain). On Android, asking for any of them hands the microphone to the phone's call
+  processing. That's the likely cause of a muffled, phone-call quality recording from a
+  Galaxy S24 Ultra (nothing above about 3.7 kHz), not yet confirmed on the device. Echo
+  cancellation also moves playback to the quiet earpiece.
+- **One render for everything:** `render()` in `src/render.ts` turns the recording as
+  captured into what you hear, using an `OfflineAudioContext`. Playback, saving and sharing
+  all use it.
+  - **Level:** every recording is set so its loudest point is 1 dB below the maximum, so
+    nothing distorts. Quiet ones are raised by at most 18 dB, so hiss isn't blown up.
+  - **Echo:** a feedback delay (280 ms, 45% feedback), rendered with its fading tail.
 - **Sharing** encodes the recording as a 16-bit WAV and opens the phone's share sheet (Web
   Share API). Where files can't be shared, it downloads the file instead.
 - **Recording only shows once sound arrives** from the microphone, so a slow-starting mic
   can't cost the start of a recording. If none arrives within 3 s, or audio can't start
   (for example during a call), the app says so instead of hanging.
-- **Saved recordings** are stored in IndexedDB as 16-bit PCM, and the app asks the browser
-  to keep its storage persistent.
+- **Saved recordings** are stored in IndexedDB as 16-bit PCM exactly as recorded, plus an
+  echo flag. Effects are applied when played, so they can be changed and nothing is lost.
+  The app asks the browser to keep its storage persistent.
 - **Offline support and updates** come from a Workbox service worker generated at build time.
 
 ```
@@ -49,6 +59,7 @@ src/
   audio.ts             AudioEngine: microphone, recording, playback, echo
   recorder-worklet.ts  Runs on the audio thread; batches mic samples to the page
   recorder-protocol.ts Typed messages between the two
+  render.ts            What you hear: echo and level, rendered offline
   storage.ts           RecordingStore over IndexedDB (idb)
   lib.ts               Pure helpers: formatting, PCM conversion, tap-vs-hold rules
 tests/
